@@ -1,3 +1,4 @@
+import math
 import os
 import statistics
 from dataclasses import replace
@@ -144,6 +145,83 @@ def replications(n_pilot=20, rel_eps=0.05, beta=0.95):
     save_table("replications.csv", rows)
 
 
+def f_pvalue(f, d1, d2):
+    x = d2 / (d2 + d1 * f)
+    a, b = d2 / 2, d1 / 2
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+                     + a * math.log(x) + b * math.log(1 - x)) / a
+    c, d = 1.0, 1 - (a + b) * x / (a + 1)
+    d = 1 / d
+    h = d
+    for m in range(1, 200):
+        for num in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
+                    -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
+            d = 1 / (1 + num * d)
+            c = 1 + num / c
+            h *= d * c
+    return front * h
+
+
+def f_critical(d1, d2, alpha=0.05):
+    lo, hi = 0.0, 100.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if f_pvalue(mid, d1, d2) > alpha else (lo, mid)
+    return hi
+
+
+def anova2(y, alpha=0.05):
+    a, b, n = len(y), len(y[0]), len(y[0][0])
+    cell = [[statistics.fmean(c) for c in row] for row in y]
+    ma = [statistics.fmean(row) for row in cell]
+    mb = [statistics.fmean(cell[i][j] for i in range(a)) for j in range(b)]
+    g = statistics.fmean(ma)
+    ss_a = b * n * sum((m - g) ** 2 for m in ma)
+    ss_b = a * n * sum((m - g) ** 2 for m in mb)
+    ss_ab = n * sum((cell[i][j] - ma[i] - mb[j] + g) ** 2 for i in range(a) for j in range(b))
+    ss_e = sum((v - cell[i][j]) ** 2 for i in range(a) for j in range(b) for v in y[i][j])
+    df_e = a * b * (n - 1)
+    ms_e = ss_e / df_e
+    table = []
+    for name, ss, df in (("A", ss_a, a - 1), ("B", ss_b, b - 1), ("AB", ss_ab, (a - 1) * (b - 1))):
+        f = ss / df / ms_e
+        table.append((name, ss, df, ss / df, f, f_critical(df, df_e, alpha), f_pvalue(f, df, df_e)))
+    table.append(("E", ss_e, df_e, ms_e, None, None, None))
+    return table
+
+
+def experiment_resources(n_rep=10):
+    mems = [131, 160, 200, 262]
+    cpus = (2, 3, 4)
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    rows = ["CPU;Пам'ять;Час в системі;Завант. CPU;Пам'ять зайнята;Черга до пам'яті"]
+    y = []
+    for n_cpu in cpus:
+        ys = []
+        y.append([])
+        for m in mems:
+            rs = replicate(Params(n_cpu=n_cpu, memory_pages=m), n_rep)
+            y[-1].append([math.log(r["time_in_system"]) for r in rs])
+            ys.append(avg(rs, "time_in_system"))
+            rows.append(f"{n_cpu};{m};{ys[-1]:.2f};{avg(rs, 'cpu_util'):.3f};"
+                        f"{avg(rs, 'mem_used'):.1f};{avg(rs, 'mem_queue'):.2f}")
+        ax.plot(mems, ys, "o-", label=f"{n_cpu} процесори")
+    ax.set(xlabel="Обсяг пам'яті, сторінок", ylabel="Час в системі, с", yscale="log")
+    ax.grid(alpha=0.3, which="both")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUT, "exp_resources.png"), dpi=150)
+    plt.close(fig)
+    save_table("exp_resources.csv", rows)
+    names = {"A": "Кількість процесорів", "B": "Обсяг пам'яті", "AB": "Взаємодія", "E": "Похибка"}
+    out = ["Процесори;Фактор;SS;df;MS;F;F крит;p"]
+    for label, part in (("2, 3, 4", y), ("3, 4", y[1:])):
+        for name, ss, df, ms, f, fc, p in anova2(part):
+            tail = f"{f:.2f};{fc:.2f};{p:.2g}" if f is not None else "–;–;–"
+            out.append(f"{label};{names[name]};{ss:.4f};{df};{ms:.5f};{tail}")
+    save_table("anova.csv", out)
+
+
 def proposals(n_rep=10):
     configs = [(2, 131), (2, 262), (3, 131), (3, 200), (4, 131)]
     rows = ["CPU;Пам'ять;Час в системі;Завант. CPU;Пам'ять зайнята;Черга до пам'яті"]
@@ -162,4 +240,5 @@ if __name__ == "__main__":
     transient(Params(), "transient.png")
     transient(Params(n_cpu=3), "transient_3cpu.png")
     replications()
+    experiment_resources()
     proposals()
